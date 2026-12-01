@@ -194,19 +194,74 @@ final class Track {
             if (nearImpact <= end) impact = nearImpact;
             Point addressPoint = stableAddress(rows, first, fps);
             int lowPoint = addressPoint == null ? -1 : findLowPoint(rows, split, impact, addressPoint, fps);
-            int minimum = lowPoint >= 0 ? lowPoint + 1
-                    : Math.max(split + 1, impact - (int) Math.round(fps * .08));
-            int maximum = impact + (int) Math.round(fps * .45);
-            int gap = Math.max(3, (int) Math.round(fps * .10));
-            for (int i = Math.max(1, minimum); i <= Math.min(maximum, rows.length - gap); i++) {
-                if (!visible(rows, i - 1)) continue;
-                int j = i;
-                while (j < rows.length && !visible(rows, j)) j++;
-                if (j - i >= gap) return new Timing(split, i - 1, impact, addressPoint, lowPoint);
-            }
             return new Timing(split, end, impact, addressPoint, lowPoint);
         }
         return new Timing(-1, end, -1, null, -1);
+    }
+
+    // This is a trajectory-based estimate, not a body segmentation result.
+    // A detection gap at impact is not sufficient evidence of occlusion.
+    record Stop(int end, boolean inferred, boolean uncertain) {}
+
+    static Stop visibleStop(Sample[] rows, Timing timing, double fps, int width, int height) {
+        int last = timing.end;
+        if (timing.split < 0 || timing.impact < 0 || timing.address == null)
+            return new Stop(last, false, true);
+        int bottom = timing.lowPoint >= 0 ? timing.lowPoint : timing.impact;
+        Point top = rows[timing.split].point;
+        float lift = top == null ? .35f : Math.max(.16f, timing.address.y - top.y);
+        float rise = Math.max(.055f, lift * .16f);
+        int gap = Math.max(3, (int)Math.ceil(fps * .17));
+        int horizon = Math.min(last, bottom + Math.max(gap, (int)Math.ceil(fps * .8)));
+        int left = -1;
+        boolean ascending = false;
+        int start = Math.max(timing.split + 1, bottom - (int)Math.ceil(fps * .12));
+        for (int i = start; i <= horizon; i++) {
+            if (rows[i].kind == Kind.EXCLUDED) return new Stop(Math.max(0, i - 1), false, true);
+            if (!visible(rows, i)) continue;
+            // Before the low point, only accept a near-bottom anchor.
+            if (i < bottom && rows[i].point.y < timing.address.y - rise) continue;
+            if (left >= 0 && i - left - 1 >= gap) {
+                Point a = rows[left].point, b = rows[i].point;
+                if (ascending && i - left - 1 >= gap
+                        && (b.y < a.y - rise * .5f || Math.abs(b.x - a.x) >= .09f))
+                    return new Stop(left, false, true);
+                // Lost near the bottom, then recovered well above it: the
+                // missing interval contains both fast follow-through and
+                // possibly occlusion. Use only an early, rising prefix of
+                // the existing full-range curve, never the reappearance.
+                if (a.y >= timing.address.y - rise && b.y <= timing.address.y - 2 * rise
+                        && !jump(rows[left], rows[i], i - left, fps, width, height)) {
+                    Sample[] curve = connectGaps(rows, i, fps, width, height);
+                    int cap = left + Math.max(1, (int)Math.floor((i - left) * .45));
+                    int stop = left;
+                    for (int k = left + 1; k <= cap && k < i; k++) {
+                        if (curve[k].point == null) break;
+                        stop = k;
+                        if (curve[k].point.y <= timing.address.y - rise) break;
+                    }
+                    if (stop > left) return new Stop(stop, true, true);
+                }
+            }
+            if (i >= bottom) ascending = rows[i].point.y <= timing.address.y - rise;
+            left = i;
+        }
+        // If a rising follow-through disappears and never returns within
+        // the search window, stop at the last supported observation.
+        if (ascending && left >= 0 && horizon - left >= gap)
+            return new Stop(left, false, true);
+        return new Stop(last, false, true);
+    }
+
+    static Sample[] visibleCurve(Sample[] rows, Stop stop, double fps, int width, int height) {
+        if (!stop.inferred) return connectGaps(rows, stop.end, fps, width, height);
+        Sample[] full = connectGaps(rows, rows.length - 1, fps, width, height);
+        Sample[] result = connectGaps(rows, stop.end, fps, width, height);
+        for (int i = 0; i <= stop.end; i++) {
+            if (result[i].point == null && result[i].kind != Kind.EXCLUDED && full[i].point != null)
+                result[i] = full[i];
+        }
+        return result;
     }
 
     private static Point stableAddress(Sample[] rows, int first, double fps) {

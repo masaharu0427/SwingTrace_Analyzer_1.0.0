@@ -520,7 +520,7 @@ public final class MainActivity extends Activity {
             Track.Quality quality = traceQuality(input, detected);
             if (quality.usable(input.width, input.height) || (!sequential && size >= 896)) return detected;
             VideoOutput.checkCancelled();
-            updateProgress("軌道のずれを確認し、ヘッドを再検出しています…", 0);
+            updateProgress("初回追跡完了：軌道のずれを再確認しています…", 0);
             try {
                 int retrySize = sequential ? Math.max(size, 640) : size < 640 ? 640 : 896;
                 Repair repair = planRepair(input, detected, size, sequential);
@@ -533,6 +533,7 @@ public final class MainActivity extends Activity {
                         quality = repairedQuality;
                     }
                 }
+                updateProgress("全コマ再確認（高精度・互換読み込み）…", 0);
                 List<Detector.Result> retried = scan(input, storage, detector, retrySize, false, false, null);
                 Track.Quality retryQuality = traceQuality(input, retried);
                 return retryQuality.betterThan(quality) ? retried : detected;
@@ -669,6 +670,8 @@ public final class MainActivity extends Activity {
 
     private List<Detector.Result> scan(Clip input, DetectionCache storage, Detector detector, int size,
                                        boolean sequential, boolean adaptive, Repair repair) throws Exception {
+        long scanStarted = android.os.SystemClock.elapsedRealtime();
+        long readMs = 0, detectMs = 0;
         String key = repair == null ? DetectionCache.scanKey(size, sequential, adaptive)
                 : "scan-v2-" + size + "-compat-repair-" + repair.source;
         var results = storage == null ? new ArrayList<Detector.Result>(input.frameCount) : storage.load(key, input.frameCount);
@@ -683,8 +686,12 @@ public final class MainActivity extends Activity {
                 if (repair != null && !repair.targets.get(i)) {
                     results.add(repair.base.get(i));
                 } else {
+                    long readStarted = android.os.SystemClock.elapsedRealtime();
                     Bitmap bitmap = input.readSample(reader, input.time(i), sequential).bitmap();
-                    try { results.add(detector.detect(bitmap, size, adaptive)); }
+                    readMs += android.os.SystemClock.elapsedRealtime() - readStarted;
+                    long detectStarted = android.os.SystemClock.elapsedRealtime();
+                    try { results.add(detector.detect(bitmap, size, adaptive));
+                        detectMs += android.os.SystemClock.elapsedRealtime() - detectStarted; }
                     finally { bitmap.recycle(); }
                 }
                 long now = android.os.SystemClock.elapsedRealtime();
@@ -693,11 +700,14 @@ public final class MainActivity extends Activity {
                     lastSaved = now;
                 }
                 if (i % 3 == 0 || i + 1 == input.frameCount)
-                    updateProgress((repair == null ? "クラブヘッドを追跡中  " : "不確かな区間を再確認中  ")
+                    updateProgress((repair != null ? "不確かな区間を再確認中  " : adaptive ? "初回追跡中  " : "全コマ再確認中  ")
                                     + (i + 1) + " / " + input.frameCount + " コマ",
                             (i + 1) * 99 / input.frameCount);
             }
         }
+        android.util.Log.i("SwingTrace", "scan " + key + " readMs=" + readMs
+                + " detectMs=" + detectMs + " totalMs="
+                + (android.os.SystemClock.elapsedRealtime() - scanStarted));
         return results;
     }
 
@@ -721,9 +731,12 @@ public final class MainActivity extends Activity {
     private void updateDrawing() {
         Track.Timing timing = Track.timing(samples, clip.fps);
         int split = splitOverride >= 0 ? splitOverride : timing.split();
-        int end = endOverride >= 0 ? endOverride : follow ? samples.length - 1 : timing.end();
+        Track.Stop stop = !follow && endOverride < 0
+                ? Track.visibleStop(samples, timing, clip.fps, clip.width, clip.height) : null;
+        int end = endOverride >= 0 ? endOverride : follow ? samples.length - 1 : stop.end();
         Track.Sample[] displayed = Track.completeDownswing(samples, timing, split, end, clip.fps, clip.width, clip.height);
-        displayed = Track.connectGaps(displayed, end, clip.fps, clip.width, clip.height);
+        displayed = stop == null ? Track.connectGaps(displayed, end, clip.fps, clip.width, clip.height)
+                : Track.visibleCurve(displayed, stop, clip.fps, clip.width, clip.height);
         boolean[] breaks = Track.segmentBreaks(displayed, clip.fps, clip.width, clip.height);
         Track.Point[] trace = TrajectoryFit.smooth(displayed, breaks, split, end, timing.lowPoint(),
                 clip.fps, clip.width, clip.height);
@@ -743,7 +756,8 @@ public final class MainActivity extends Activity {
             case MANUAL -> "手動修正済み";
             case EXCLUDED -> "除外";
         };
-        counter.setText((frame + 1) + " / " + samples.length + " コマ  ·  " + state);
+        counter.setText((frame + 1) + " / " + samples.length + " コマ  ·  " + state
+                + (!follow && endOverride < 0 ? "  ·  自動終了（推定） " + (drawing.end() + 1) + " コマ" : ""));
         updateShaftPrompt();
         if (frameView != null) frameView.invalidate();
     }
