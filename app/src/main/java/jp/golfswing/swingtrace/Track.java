@@ -308,9 +308,15 @@ final class Track {
     }
 
     static Sample[] follow(Sample[] input, double fps, int width, int height) {
+        return connectGaps(input, input.length - 1, fps, width, height);
+    }
+
+    // Fill only between anchors inside the chosen range; never use a later
+    // reappearance to bridge across the stop-at-occlusion boundary.
+    static Sample[] connectGaps(Sample[] input, int end, double fps, int width, int height) {
         Sample[] rows = input.clone();
         int left = -1;
-        for (int i = 0; i < rows.length; i++) {
+        for (int i = 0; i <= Math.min(end, rows.length - 1); i++) {
             if (rows[i].kind == Kind.EXCLUDED) { left = -1; continue; }
             if (rows[i].point == null) continue;
             if (left >= 0 && i > left + 1 && !jump(rows[left], rows[i], i - left, fps, width, height)) {

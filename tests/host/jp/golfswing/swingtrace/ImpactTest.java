@@ -27,9 +27,30 @@ final class ImpactTest {
         samples[19] = new Track.Sample(null, Track.Kind.EXCLUDED, false);
         if (Track.follow(samples, FPS, WIDTH, HEIGHT)[19].point() != null)
             throw new AssertionError("An excluded frame was filled");
+        verifyRangeGaps();
         verifyCurvedGap(1);
         verifyCurvedGap(-1);
         System.out.println("Impact anchor, draw end, missing and excluded frames: OK");
+    }
+
+    private static void verifyRangeGaps() {
+        Track.Sample[] rows = new Track.Sample[24];
+        java.util.Arrays.fill(rows, new Track.Sample(null, Track.Kind.MISSING, true));
+        rows[0] = head(.2f, .2f, 1);
+        rows[8] = head(.4f, .4f, 1);
+        rows[12] = head(.5f, .5f, 1);
+        rows[23] = head(.7f, .2f, 1);
+        var stopped = Track.connectGaps(rows, 12, FPS, WIDTH, HEIGHT);
+        for (int i = 0; i <= 12; i++)
+            if (stopped[i].point() == null) throw new AssertionError("Visible range gap at " + i);
+        for (int i = 13; i < 23; i++)
+            if (stopped[i].point() != null) throw new AssertionError("Filled after stop");
+        var full = Track.follow(rows, FPS, WIDTH, HEIGHT);
+        if (full[18].point() == null) throw new AssertionError("Full follow gap missing");
+        rows[4] = new Track.Sample(null, Track.Kind.EXCLUDED, false);
+        if (Track.connectGaps(rows, 12, FPS, WIDTH, HEIGHT)[4].point() != null)
+            throw new AssertionError("Excluded frame filled");
+        if (rows[3].point() != null) throw new AssertionError("Source was modified");
     }
 
     private static void verifyCurvedGap(int direction) {

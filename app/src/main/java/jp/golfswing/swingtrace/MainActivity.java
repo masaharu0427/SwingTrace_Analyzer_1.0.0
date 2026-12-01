@@ -723,7 +723,7 @@ public final class MainActivity extends Activity {
         int split = splitOverride >= 0 ? splitOverride : timing.split();
         int end = endOverride >= 0 ? endOverride : follow ? samples.length - 1 : timing.end();
         Track.Sample[] displayed = Track.completeDownswing(samples, timing, split, end, clip.fps, clip.width, clip.height);
-        if (follow) displayed = Track.follow(displayed, clip.fps, clip.width, clip.height);
+        displayed = Track.connectGaps(displayed, end, clip.fps, clip.width, clip.height);
         boolean[] breaks = Track.segmentBreaks(displayed, clip.fps, clip.width, clip.height);
         Track.Point[] trace = TrajectoryFit.smooth(displayed, breaks, split, end, timing.lowPoint(),
                 clip.fps, clip.width, clip.height);
