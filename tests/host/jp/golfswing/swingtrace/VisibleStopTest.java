@@ -1,58 +1,85 @@
 package jp.golfswing.swingtrace;
 
-import java.util.Arrays;
-
 final class VisibleStopTest {
-    static final int W = 720, H = 1280;
-    static final double FPS = 30;
-    static Track.Sample missing() { return new Track.Sample(null, Track.Kind.MISSING, true); }
-    static Track.Sample head(float x, float y, int direction) {
-        return new Track.Sample(new Track.Point(direction > 0 ? x : 1-x, y), Track.Kind.HEAD, false);
-    }
-    static Track.Sample[] base(int direction) {
-        Track.Sample[] rows = new Track.Sample[40];
-        Arrays.fill(rows, missing());
-        rows[2] = head(.3f,.18f,direction);
-        rows[9] = head(.7f,.8f,direction);
-        rows[10] = head(.75f,.85f,direction);
-        return rows;
-    }
-    static Track.Timing timing(Track.Sample[] rows) {
-        return new Track.Timing(2,39,10,rows[10].point(),10);
-    }
-    static void check(boolean b, String m) { if (!b) throw new AssertionError(m); }
-    static void run(int direction) {
-        var rows = base(direction);
-        // First gap is speed-related: the head is still low when recovered.
-        rows[17] = head(.8f,.81f,direction);
-        rows[18] = head(.78f,.69f,direction);
-        rows[19] = head(.74f,.62f,direction);
-        rows[28] = head(.35f,.25f,direction);
-        rows[39] = head(.2f,.3f,direction);
-        var stop = Track.visibleStop(rows,timing(rows),FPS,W,H);
-        check(stop.end()==19 && !stop.inferred(),"Stop on first impact gap: "+stop);
-        var curve = Track.visibleCurve(rows,stop,FPS,W,H);
-        check(curve[12].point()!=null && curve[20].point()==null,"Gap or draw range incorrect");
-        check(rows[12].point()==null,"Source mutated");
-        // Continuous dropout across bottom and occlusion; no exact body position known.
-        rows = base(direction);
-        rows[29] = head(.31f,.25f,direction);
-        rows[39] = head(.25f,.28f,direction);
-        stop = Track.visibleStop(rows,timing(rows),FPS,W,H);
-        check(stop.end()>10 && stop.end()<29 && stop.inferred() && stop.uncertain(),"Inferred stop incorrect: "+stop);
-        curve = Track.visibleCurve(rows,stop,FPS,W,H);
-        check(curve[stop.end()].point()!=null && curve[stop.end()+1].point()==null,"Inferred endpoint not rendered");
-        check(Track.follow(rows,FPS,W,H)[28].point()!=null,"Full range lost");
-        // Explicit exclusion is not interpolated.
-        rows[13] = new Track.Sample(null,Track.Kind.EXCLUDED,false);
-        stop = Track.visibleStop(rows,timing(rows),FPS,W,H);
-        check(stop.end()==12 && !stop.inferred(),"Exclusion ignored");
-        check(Track.visibleCurve(rows,stop,FPS,W,H)[13].point()==null,"Excluded filled");
-        // No usable motion timing: don't invent an occlusion.
-        check(Track.visibleStop(rows,new Track.Timing(-1,39,-1,null,-1),FPS,W,H).uncertain(),"Uncertain timing");
-    }
+    private static final int WIDTH = 720, HEIGHT = 1280;
+    private static final double FPS = 30;
+
     public static void main(String[] args) {
-        run(1); run(-1);
-        System.out.println("Visible-stop regression tests: OK (both directions)");
+        float[] heights = {
+                .85f, .85f, .85f, .85f, .85f, .80f, .72f, .58f, .40f, .29f,
+                .18f, .16f, .17f, .20f, .27f, .42f, .57f, .69f, .78f, .85f,
+                .81f, .70f, .56f, .39f, .29f, .31f, .38f
+        };
+        Track.Sample[] samples = new Track.Sample[heights.length];
+        for (int i = 0; i < heights.length; i++) {
+            samples[i] = new Track.Sample(new Track.Point(.7f, heights[i]), Track.Kind.HEAD, false);
+        }
+        Track.Timing found = Track.timing(samples, FPS);
+        if (found.lowPoint() != 19 || found.end() < 19) throw new AssertionError(found);
+        var breaks = Track.segmentBreaks(samples, FPS, WIDTH, HEIGHT);
+        var path = TrajectoryFit.smooth(samples, breaks, found.split(), found.end(), found.lowPoint(), FPS, WIDTH, HEIGHT);
+        if (!samples[19].point().equals(path[19])) throw new AssertionError("Impact point moved during fitting");
+
+        for (int i = 18; i <= 21; i++) {
+            samples[i] = new Track.Sample(null, Track.Kind.MISSING, true);
+        }
+        if (Track.timing(samples, FPS).lowPoint() >= 0) throw new AssertionError("A missing impact appeared");
+        samples[19] = new Track.Sample(null, Track.Kind.EXCLUDED, false);
+        if (Track.follow(samples, FPS, WIDTH, HEIGHT)[19].point() != null)
+            throw new AssertionError("An excluded frame was filled");
+        verifyRangeGaps();
+        verifyCurvedGap(1);
+        verifyCurvedGap(-1);
+        System.out.println("Impact anchor, draw end, missing and excluded frames: OK");
+    }
+
+    private static void verifyRangeGaps() {
+        Track.Sample[] rows = new Track.Sample[24];
+        java.util.Arrays.fill(rows, new Track.Sample(null, Track.Kind.MISSING, true));
+        rows[0] = head(.2f, .2f, 1);
+        rows[8] = head(.4f, .4f, 1);
+        rows[12] = head(.5f, .5f, 1);
+        rows[23] = head(.7f, .2f, 1);
+        var stopped = Track.connectGaps(rows, 12, FPS, WIDTH, HEIGHT);
+        for (int i = 0; i <= 12; i++)
+            if (stopped[i].point() == null) throw new AssertionError("Visible range gap at " + i);
+        for (int i = 13; i < 23; i++)
+            if (stopped[i].point() != null) throw new AssertionError("Filled after stop");
+        var full = Track.follow(rows, FPS, WIDTH, HEIGHT);
+        if (full[18].point() == null) throw new AssertionError("Full follow gap missing");
+        rows[4] = new Track.Sample(null, Track.Kind.EXCLUDED, false);
+        if (Track.connectGaps(rows, 12, FPS, WIDTH, HEIGHT)[4].point() != null)
+            throw new AssertionError("Excluded frame filled");
+        if (rows[3].point() != null) throw new AssertionError("Source was modified");
+    }
+
+    private static void verifyCurvedGap(int direction) {
+        Track.Sample[] rows = {
+                head(.19f, .31f, direction), head(.22f, .38f, direction),
+                new Track.Sample(null, Track.Kind.MISSING, true),
+                head(.63f, .76f, direction), head(.80f, .88f, direction), head(.86f, .89f, direction)
+        };
+        var timing = new Track.Timing(0, 5, 5, rows[5].point(), 5);
+        var display = Track.completeDownswing(rows, timing, 0, 5, FPS, WIDTH, HEIGHT);
+        var breaks = Track.segmentBreaks(display, FPS, WIDTH, HEIGHT);
+        var trace = TrajectoryFit.smooth(display, breaks, 0, 5, 5, FPS, WIDTH, HEIGHT);
+        if (display[2].kind() != Track.Kind.DOWNSWING_ESTIMATE || breaks[2] || breaks[3])
+            throw new AssertionError("Fast downswing gap was not connected");
+        var a = trace[1];
+        var p = trace[2];
+        var b = trace[3];
+        float turn = (b.x() - a.x()) * (p.y() - a.y()) - (b.y() - a.y()) * (p.x() - a.x());
+        if (turn * direction <= .005f || !a.equals(rows[1].point()) || !b.equals(rows[3].point())
+                || !trace[5].equals(rows[5].point()))
+            throw new AssertionError("Curve or detected endpoints moved incorrectly");
+        if (Track.completeDownswing(rows, timing, 0, 2, FPS, WIDTH, HEIGHT)[2].point() != null)
+            throw new AssertionError("Filled beyond draw end");
+        rows[2] = new Track.Sample(null, Track.Kind.EXCLUDED, false);
+        if (Track.completeDownswing(rows, timing, 0, 5, FPS, WIDTH, HEIGHT)[2].point() != null)
+            throw new AssertionError("Filled an excluded frame");
+    }
+
+    private static Track.Sample head(float x, float y, int direction) {
+        return new Track.Sample(new Track.Point(direction > 0 ? x : 1 - x, y), Track.Kind.HEAD, false);
     }
 }
