@@ -1,0 +1,21 @@
+{
+  "app/src/main/assets/swingtrace.onnx": {
+    "parts": [
+      "model_parts/swingtrace.onnx.part01",
+      "model_parts/swingtrace.onnx.part02",
+      "model_parts/swingtrace.onnx.part03",
+      "model_parts/swingtrace.onnx.part04",
+      "model_parts/swingtrace.onnx.part05"
+    ],
+    "size": 80240698,
+    "sha256": "ac8c0456cb37d3d43483c1098c7ac6f3e1bd0795306269f762290cfa9025cdd5"
+  },
+  "app/src/main/assets/pose_landmarker_heavy.task": {
+    "parts": [
+      "model_parts/pose_landmarker_heavy.task.part01",
+      "model_parts/pose_landmarker_heavy.task.part02"
+    ],
+    "size": 30664242,
+    "sha256": "64437af838a65d18e5ba7a0d39b465540069bc8aae8308de3e318aad31fcbc7b"
+  }
+}
