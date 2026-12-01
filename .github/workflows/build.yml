@@ -1,0 +1,29 @@
+name: Build Android APK
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Verify Android SDK
+        run: |
+          set +o pipefail
+          test -d "$ANDROID_HOME/platforms/android-35" || yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-35'
+          test -d "$ANDROID_HOME/build-tools/35.0.0" || yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'build-tools;35.0.0'
+      - name: Host trajectory tests
+        run: sh tests/host/run.sh
+      - name: Restore and verify AI models
+        run: python3 tools/restore_models.py
+      - name: Build APK
+        run: bash gradlew --no-daemon assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SwingTrace-Analyzer-APK
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
