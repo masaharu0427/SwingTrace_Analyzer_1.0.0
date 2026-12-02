@@ -70,7 +70,7 @@ public final class MainActivity extends Activity {
     private Track.Shaft shaft;
     private final ShaftPlacement shaftPlacement = new ShaftPlacement();
     private Track.Style style = new Track.Style(BLUE, RED, 4);
-    private int mode = HYBRID_MODE, frame, splitOverride = -1, endOverride = -1;
+    private int mode = COMPATIBLE_MODE, frame, splitOverride = -1, endOverride = -1;
     private boolean follow, busy;
     private volatile boolean cancelling;
     private volatile boolean destroyed;
@@ -470,7 +470,7 @@ public final class MainActivity extends Activity {
         long started = android.os.SystemClock.elapsedRealtime();
         runJob("SwingTraceモデルを読み込んでいます…", () -> {
             Analysis analysis = hybrid ? analyzeHybrid(input, storage)
-                    : new Analysis(analyzeClip(input, storage, size, useSequentialReader), false);
+                    : new Analysis(analyzeClip(input, storage, size, useSequentialReader, true), false);
             VideoOutput.checkCancelled();
             if (saveResults(storage, "result", input.frameCount, analysis.results)) storage.clear(true);
             return analysis;
@@ -497,6 +497,9 @@ public final class MainActivity extends Activity {
                 operation = String.format(Locale.JAPAN, "追跡完了  ·  軌道の終了コマを表示  ·  ヘッド検出 %d / %d コマ",
                         direct, samples.length);
             }
+            if (drawing.split() < 0 && lastTraceFrame >= 0) {
+                operation += "  ·  トップ未確定：軌道の設定で色切り替えコマを指定できます。";
+            }
             if (found.standardFallback) operation = "標準追跡（互換読み込み）に切替  ·  " + operation;
             long seconds = Math.round((android.os.SystemClock.elapsedRealtime() - started) / 1000.0);
             operation += String.format(Locale.JAPAN, "  ·  今回の処理 %d分%02d秒", seconds / 60, seconds % 60);
@@ -505,7 +508,7 @@ public final class MainActivity extends Activity {
     }
 
     private List<Detector.Result> analyzeClip(Clip input, DetectionCache storage, int size,
-                                              boolean useSequentialReader) throws Exception {
+                                              boolean useSequentialReader, boolean allowQualityRetry) throws Exception {
         try (Detector detector = new Detector(this)) {
             List<Detector.Result> detected;
             boolean sequential = useSequentialReader;
@@ -518,24 +521,21 @@ public final class MainActivity extends Activity {
                 sequential = false;
             }
             Track.Quality quality = traceQuality(input, detected);
-            if (quality.usable(input.width, input.height) || (!sequential && size >= 896)) return detected;
+            if (!allowQualityRetry || quality.usable(input.width, input.height) || (!sequential && size >= 896)) return detected;
             VideoOutput.checkCancelled();
-            updateProgress("軌道のずれを確認し、ヘッドを再検出しています…", 0);
+            updateProgress("追加確認（最大1回）を開始しています…", 0);
             try {
                 int retrySize = sequential ? Math.max(size, 640) : size < 640 ? 640 : 896;
                 Repair repair = planRepair(input, detected, size, sequential);
                 if (repair != null) {
                     List<Detector.Result> repaired = scan(input, storage, detector, retrySize, false, false, repair);
                     Track.Quality repairedQuality = traceQuality(input, repaired);
-                    if (repairedQuality.usable(input.width, input.height)) return repaired;
-                    if (repairedQuality.betterThan(quality)) {
-                        detected = repaired;
-                        quality = repairedQuality;
-                    }
+                    // One quality-driven retry only: do not start a third scan.
+                    return repairedQuality.usable(input.width, input.height) || repairedQuality.betterThan(quality) ? repaired : detected;
                 }
                 List<Detector.Result> retried = scan(input, storage, detector, retrySize, false, false, null);
                 Track.Quality retryQuality = traceQuality(input, retried);
-                return retryQuality.betterThan(quality) ? retried : detected;
+                return retryQuality.usable(input.width, input.height) || retryQuality.betterThan(quality) ? retried : detected;
             } catch (InterruptedException cancelled) {
                 throw cancelled;
             } catch (Exception retryFailure) {
@@ -551,19 +551,30 @@ public final class MainActivity extends Activity {
         List<Detector.Result> quick;
         try (Detector detector = new Detector(this)) {
             quick = scanHybrid(input, storage, detector);
-            if (traceQuality(input, quick).hasTrace(input.width, input.height)) {
-                return new Analysis(recoverImpact(input, detector, quick), false);
+            if (traceQuality(input, quick).usable(input.width, input.height)) {
+                List<Detector.Result> recovered = recoverImpact(input, detector, quick);
+                // Impact recovery must not invalidate an otherwise usable swing.
+                if (traceQuality(input, recovered).usable(input.width, input.height)) {
+                    return new Analysis(recovered, false);
+                }
+                return new Analysis(quick, false);
             }
         }
 
         VideoOutput.checkCancelled();
-        updateProgress("時短追跡で線が見つからなかったため、標準追跡で再確認しています…", 0);
-        List<Detector.Result> standard = analyzeClip(input, storage, 640, false);
-        if (!traceQuality(input, standard).hasTrace(input.width, input.height)) {
-            if (storage != null) storage.clear(true);
-            throw new java.io.IOException("クラブヘッドの連続した軌道を検出できませんでした。");
+        updateProgress("時短追跡の品質不足：標準追跡で1回だけ再確認します…", 0);
+        // This already is the second pass. No further quality-driven retry.
+        List<Detector.Result> standard = analyzeClip(input, storage, 640, false, false);
+        Track.Quality quickQuality = traceQuality(input, quick);
+        Track.Quality standardQuality = traceQuality(input, standard);
+        if (standardQuality.usable(input.width, input.height)
+                || (standardQuality.hasTrace(input.width, input.height)
+                    && (!quickQuality.hasTrace(input.width, input.height) || standardQuality.betterThan(quickQuality)))) {
+            return new Analysis(standard, true);
         }
-        return new Analysis(standard, true);
+        if (quickQuality.hasTrace(input.width, input.height)) return new Analysis(quick, false);
+        if (storage != null) storage.clear(true);
+        throw new java.io.IOException("クラブヘッドの連続した軌道を検出できませんでした。");
     }
 
     private List<Detector.Result> recoverImpact(Clip input, Detector detector, List<Detector.Result> results)
